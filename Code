@@ -1,0 +1,180 @@
+// Air quality monitorer- Paradise1.0 //
+ // Boards: Arduino MKR WiFi 1010, Grove Carrier Board//
+ // Sensors: PMS5003 (PM), BME280 (Temp/RH/Press), Gravity CO (Analog), Grove RTC, SD Card, OLED//
+ // Intervals recorded every 1-Minute by the RTC (24hr UTC)//
+ */
+//Libraries//
+#include <Wire.h>
+#include <SPI.h>
+#include <SD.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_BME280.h>
+#include <Adafruit_PM25AQI.h>
+#include <RTClib.h>
+
+// Assign the Pins//
+const int CO_SENSOR_PIN = A1;     // Gravity CO Sensor on Grove Analog 1
+const int SD_CS_PIN = 4;          // SD Card Chip Select 
+
+// Show the settings and boundaries of the OLED display//
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+// Recorders for the environmental constituents and pollutants//
+Adafruit_BME280 bme;   // <- BME280 for the temperature, humidity and pressure           
+Adafruit_PM25AQI pms;  // <-PMS5003 for the PM1,2.5 and 10             
+RTC_DS1307 rtc;        // <-RTC for the 24hr time                  
+
+// Set the time to be track every minute over the 2 hours for the sensor to record//
+int lastLoggedMinute = -1;        
+
+// Start up Paradise1.0 //
+void setup() {
+  Serial.begin(115200);
+  
+
+  Serial1.begin(9600); 
+
+  // Setup of OLED display on Paradise 1.0 //
+  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println(F("OLED failed to initialize"));
+    while (1); // Halt system if screen fails
+  }
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0,0);
+  display.println("System Booting...");
+  display.display();
+
+  // Set up of the real time clock// 
+  if (!rtc.begin()) {
+    Serial.println("Couldn't find RTC! Check I2C wiring.");
+    display.println("RTC ERROR");
+    display.display();
+  }
+  
+
+
+  // Set up of the BME280 //
+  if (!bme.begin(0x76)) {
+    Serial.println("Could not find a valid BME280 sensor!");
+  }
+
+  // Setup the PMS5003  // 
+  if (!pms.begin_UART(&Serial1)) {
+    Serial.println("Could not find PMS5003 sensor!");
+  }
+
+  //Set uo the SD card for the CSV's //
+  if (!SD.begin(SD_CS_PIN)) {
+    Serial.println("SD card initialization failed!");
+    display.println("SD Card Error!");
+    display.display();
+  } else {
+    Serial.println("SD card initialized.");
+    display.println("SD Ready.");
+    display.display();
+    
+ // CSV creation //
+    if (!SD.exists("mot_data.csv")) {
+      File dataFile = SD.open("mot_data.csv", FILE_WRITE);
+      if (dataFile) {
+        dataFile.println("Timestamp_24hr,Temp(C),Humidity(%),Pressure(hPa),CO_Raw,PM1.0,PM2.5,PM10");
+        dataFile.close();
+      }
+    }
+  }
+  delay(2000); 
+}
+
+
+void loop() {
+  // Put the data into 24hr //
+  DateTime now = rtc.now();
+  char timeStr[10];
+  snprintf(timeStr, sizeof(timeStr), "%02d:%02d:%02d", now.hour(), now.minute(), now.second());
+
+  //  Record BME280 //
+  float tempC = bme.readTemperature();
+  float humidity = bme.readHumidity();
+  float pressure = bme.readPressure() / 100.0F; // Convert to standard hPa
+
+  // Record MQ9 //
+  int coRaw = analogRead(CO_SENSOR_PIN);
+
+  // Record PMS5003 //
+  PM25_AQI_Data pmData;
+  bool pmsSuccess = pms.read(&pmData);
+  
+  int pm10 = 0, pm25 = 0, pm100 = 0; 
+  if (pmsSuccess) {
+    pm10 = pmData.pm10_env;     // PM 1.0
+    pm25 = pmData.pm25_env;     // PM 2.5
+    pm100 = pmData.pm100_env;   // PM 10.0
+  }
+
+  // OLED display fix //
+  display.clearDisplay();
+  
+ 
+  display.setCursor(0,0);
+  display.print("Time: "); display.print(timeStr);
+  // Flash an asterisk for the first 2 seconds of the minute to confirm SD save
+  if (now.second() < 2 && lastLoggedMinute == now.minute()) {
+    display.setCursor(120, 0);
+    display.print("*");
+  }
+  
+
+  display.setCursor(0, 12);
+  display.print("PM2.5: "); display.print(pm25); display.println(" ug/m3");
+  
+
+  display.setCursor(0, 24);
+  display.print("CO Raw: "); display.println(coRaw); 
+  
+
+  display.setCursor(0, 36);
+  display.print("T: "); display.print(tempC, 1); display.print("C | RH: "); display.print(humidity, 0); display.println("%");
+  
+
+  display.setCursor(0, 48);
+  if (pm25 > 35) {
+    display.println("WARNING: HIGH PM2.5!");
+  } else {
+    display.println("Logging Active...");
+  }
+  display.display();
+
+ // Record to SD //
+  if (now.minute() != lastLoggedMinute) {
+    lastLoggedMinute = now.minute(); 
+
+    File dataFile = SD.open("mot_data.csv", FILE_WRITE);
+    if (dataFile) {
+ 
+      dataFile.print(timeStr);
+      dataFile.print(","); dataFile.print(tempC, 2);
+      dataFile.print(","); dataFile.print(humidity, 2);
+      dataFile.print(","); dataFile.print(pressure, 2);
+      dataFile.print(","); dataFile.print(coRaw);
+      dataFile.print(","); dataFile.print(pm10);
+      dataFile.print(","); dataFile.print(pm25);
+      dataFile.print(","); dataFile.println(pm100);
+      
+      dataFile.close();
+      
+      Serial.print("Data locked and logged to SD at exact RTC time: ");
+      Serial.println(timeStr);
+    } else {
+      Serial.println("Error opening mot_data.csv for writing!");
+    }
+  }
+
+  // Small 1-second delay to prevent overloading the I2C bus and Serial monitor
+  delay(1000); 
+}
